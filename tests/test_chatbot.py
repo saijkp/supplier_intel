@@ -155,7 +155,8 @@ def test_migration_idempotent(chat):
     initialise_schema(s.db_path)
     assert s.get(sid)['id']==sid
     with connection_scope(s.db_path) as c:
-        assert c.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0]==54
+        from storage.database import SCHEMA_VERSION
+        assert c.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0]==SCHEMA_VERSION
 
 
 def test_identity_and_words_for_money(chat):

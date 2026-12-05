@@ -537,3 +537,35 @@ Include linked customer activities, inbox-lead evidence and backups when fulfill
 access/deletion requests. Automatic retention deletion is deliberately not enabled.
 Ask Sai to approve the notice/retention period and OpenAI processing arrangement
 before production launch.
+
+
+## Zapier lead intake and daily digest
+
+Set `ZAPIER_INTAKE_TOKEN` to a long random secret in Railway service **Variables**
+and redeploy. Store the same secret in Zapier's `X-Intake-Token` header; never put
+it in a URL. Both endpoints return 503 when unset and 401 for a missing/wrong token.
+This credential only grants these two endpoints, not the general customer API.
+
+```bash
+curl -X POST https://supplierintel-production.up.railway.app/customers/intake/lead \
+  -H "X-Intake-Token: $ZAPIER_INTAKE_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"Example Buyer","phone":"07700 900123","product_interest":"Kitchen","source":"Meta lead form","external_id":"meta-example-123"}'
+curl https://supplierintel-production.up.railway.app/customers/digest/daily \
+  -H "X-Intake-Token: $ZAPIER_INTAKE_TOKEN"
+```
+
+Supply a stable, globally unique `external_id` (prefix it with its source).
+Retries return the existing IDs with `created: false`. Without an external ID,
+customer/recent-open-product matching still applies, but each call records a note.
+`created` indicates a new enquiry. Phone numbers normalize to E.164 with GB default;
+email matching ignores case. Existing profile values are preserved; all submitted
+fields including `raw` are retained in a note. Recent means 14 days; holding and
+closed enquiries do not suppress a new enquiry. The bracketed title product is the
+uppercased product interest, or ENQUIRY when omitted.
+
+Schedule Zapier at 08:00 Europe/London and email the digest's `text` field.
+Each section has `count` (before truncation) and up to 40 `items`. Sections overlap;
+closed/won/lost enquiries are excluded, while holding enquiries remain visible.
+Due dates use UK calendar days; NEW uses a rolling 24-hour UTC window. This endpoint
+only reads data and does not send mail or install a schedule. Schema migration 55
+adds durable intake receipts and product interest, applied by normal app startup.

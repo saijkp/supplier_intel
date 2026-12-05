@@ -1,17 +1,29 @@
 """Customer (buy-side) persistence: profiles, enquiries, activity log, follow-up messages."""
 import json
+from contextlib import contextmanager, nullcontext
 
 from storage.database import connection_scope
 from config import settings as cfg
 
-TABLES = {'customers', 'customer_enquiries', 'customer_activities', 'customer_messages', 'customer_inbox_leads', 'customer_quotes', 'customer_promises'}
+TABLES = {'customers', 'customer_enquiries', 'customer_activities', 'customer_messages', 'customer_inbox_leads', 'customer_quotes', 'customer_promises', 'customer_intake_receipts'}
 JSON_FIELDS = {'rfq_campaign_ids', 'qualification', 'form_fields'}
 
 
 class CustomerRepository:
 
-    def __init__(self, db_path=None):
+    def __init__(self, db_path=None, connection=None):
         self.db_path = db_path
+        self._connection = connection
+
+    def _scope(self):
+        return nullcontext(self._connection) if self._connection is not None else connection_scope(self.db_path)
+
+    @contextmanager
+    def transaction(self):
+        """Serialize intake dedupe and receipts in one rollback-safe write."""
+        with self._scope() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            yield CustomerRepository(self.db_path, connection=conn)
 
     @staticmethod
     def _table(table):
@@ -20,7 +32,7 @@ class CustomerRepository:
         return table
 
     def rows(self, table, where='1=1', args=(), order='id'):
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             rows = conn.execute(f'SELECT * FROM {self._table(table)} WHERE {where} ORDER BY {order}', args).fetchall()
         result = []
         for row in rows:
@@ -41,7 +53,7 @@ class CustomerRepository:
 
     def insert(self, table, **values):
         values = {k: json.dumps(v) if k in JSON_FIELDS else v for k, v in values.items()}
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             if not values.keys() <= self._columns(conn, table):
                 raise ValueError('Unknown fields: ' + ', '.join(sorted(values.keys() - self._columns(conn, table))))
             cursor = conn.execute(
@@ -51,7 +63,7 @@ class CustomerRepository:
 
     def update(self, table, row_id, **values):
         values = {k: json.dumps(v) if k in JSON_FIELDS else v for k, v in values.items()}
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             if not values or not values.keys() <= self._columns(conn, table):
                 raise ValueError('Unknown fields')
             if 'updated_at' in self._columns(conn, table) and 'updated_at' not in values:
@@ -62,13 +74,13 @@ class CustomerRepository:
     def transition(self, message_id, from_status, to_status, **values):
         """Conditional status change; True only for the caller that won the transition."""
         sets = ['status=?'] + [k + '=?' for k in values]
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             return conn.execute(f"UPDATE customer_messages SET {','.join(sets)} WHERE id=? AND status=?",
                                 (to_status, *values.values(), message_id, from_status)).rowcount == 1
 
     def claim_send(self, message_id, cap, mailbox=None):
         """approved -> sending inside one write transaction, honouring the rolling 24h cap."""
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             conn.execute('BEGIN IMMEDIATE')
             count = conn.execute(
                 "SELECT COUNT(*) FROM customer_messages WHERE channel='email' AND "
@@ -94,20 +106,20 @@ class CustomerRepository:
             raise ValueError('Duplicate refused: same recipient and subject already sent today')
 
     def daily_count(self):
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             return conn.execute(
                 "SELECT COUNT(*) FROM customer_messages WHERE channel='email' AND "
                 "(sent_at >= datetime('now','-24 hours') OR status='sending')").fetchone()[0]
 
     def form_seen(self, external_id, fingerprint, other_transport):
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             return bool(conn.execute(
                 "SELECT 1 FROM customer_form_receipts WHERE external_id=? OR "
                 "(external_id LIKE ? AND fingerprint=?) LIMIT 1",
                 (external_id, other_transport, fingerprint)).fetchone())
 
     def remember_form(self, external_id, fingerprint):
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             conn.execute("INSERT OR IGNORE INTO customer_form_receipts VALUES (?, ?)",
                          (external_id, fingerprint))
 
@@ -118,7 +130,7 @@ class CustomerRepository:
         if '@' not in email:
             return False
         domain = email.rsplit('@', 1)[1]
-        with connection_scope(self.db_path) as conn:
+        with self._scope() as conn:
             if conn.execute('SELECT 1 FROM suppliers WHERE lower(primary_email)=? LIMIT 1', (email,)).fetchone():
                 return True
             if conn.execute('SELECT 1 FROM rfq_messages WHERE lower(recipient)=? LIMIT 1', (email,)).fetchone():

@@ -2,12 +2,13 @@
 from typing import List, Literal, Optional  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from api.auth import require_api_token
+from api.auth import require_api_token, require_intake_token
 from customers.customer_service import CustomerService
 
 router = APIRouter(prefix='/customers', tags=['Customers'], dependencies=[Depends(require_api_token)])
+intake_router = APIRouter(prefix='/customers', tags=['Customers'])
 
 
 def get_customer_service() -> CustomerService:
@@ -326,3 +327,42 @@ def create_enquiry(customer_id: int, body: EnquiryCreate, service: CustomerServi
     values = _set(body)
     return _call(service.create_enquiry, customer_id, reference=values.pop('reference', None),
                  source_ref=values.pop('source_ref', None), **values)
+
+
+class IntakeLead(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    name: Optional[str] = Field(default=None, max_length=300)
+    phone: Optional[str] = Field(default=None, max_length=60)
+    email: Optional[str] = Field(default=None, max_length=300)
+    postcode: Optional[str] = Field(default=None, max_length=300)
+    source: Optional[str] = Field(default=None, max_length=300)
+    form_name: Optional[str] = Field(default=None, max_length=300)
+    product_interest: Optional[str] = Field(default=None, max_length=300)
+    timing: Optional[str] = Field(default=None, max_length=300)
+    budget: Optional[str] = Field(default=None, max_length=300)
+    notes: Optional[str] = Field(default=None, max_length=20000)
+    raw: Optional[dict] = None
+    external_id: Optional[str] = Field(default=None, max_length=300)
+
+    @model_validator(mode='after')
+    def contact_required(self):
+        if not self.phone and not self.email:
+            raise ValueError('At least one of phone or email is required')
+        return self
+
+
+@intake_router.post('/intake/lead', dependencies=[Depends(require_intake_token)])
+def intake_lead(body: IntakeLead, service: CustomerService = Depends(get_customer_service)):
+    return _call(service.intake_lead, **body.model_dump())
+
+
+@intake_router.get('/digest/daily', dependencies=[Depends(require_intake_token)])
+def daily_digest(service: CustomerService = Depends(get_customer_service)):
+    return service.daily_digest()
+
+
+# Export both routers without applying general API auth to Zapier routes.
+customer_router = router
+router = APIRouter()
+router.include_router(intake_router)
+router.include_router(customer_router)

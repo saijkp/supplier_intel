@@ -27,7 +27,7 @@ from config.settings import DB_PATH
 logger = logging.getLogger(__name__)
 
 # Bump this and add a migration function below whenever the schema changes.
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 
 # ═══════════════════════════════════════════════════════════
@@ -885,7 +885,7 @@ CREATE TABLE IF NOT EXISTS customers (
  updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS customer_enquiries (
  id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), reference TEXT UNIQUE NOT NULL,
- mailbox TEXT, title TEXT NOT NULL, requirements TEXT, status TEXT NOT NULL DEFAULT 'new', next_action TEXT,
+ mailbox TEXT, product_interest TEXT, title TEXT NOT NULL, requirements TEXT, status TEXT NOT NULL DEFAULT 'new', next_action TEXT,
  next_action_due TEXT, next_action_snoozed_until TEXT, blocker TEXT, estimated_value TEXT, owner TEXT, summary TEXT,
  rfq_campaign_ids TEXT NOT NULL DEFAULT '[]', source_ref TEXT UNIQUE,
  last_customer_contact_at TEXT, last_our_contact_at TEXT,
@@ -918,6 +918,10 @@ CREATE INDEX IF NOT EXISTS idx_customer_inbox_leads_status ON customer_inbox_lea
 
 SCHEMA_SQL += RFQ_SCHEMA_SQL
 SCHEMA_SQL += CUSTOMER_SCHEMA_SQL
+CUSTOMER_INTAKE_SQL = """CREATE TABLE IF NOT EXISTS customer_intake_receipts (
+ external_id TEXT PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id),
+ enquiry_id INTEGER NOT NULL REFERENCES customer_enquiries(id));"""
+SCHEMA_SQL += CUSTOMER_INTAKE_SQL
 CUSTOMER_QUOTES_SQL = """
 CREATE TABLE IF NOT EXISTS customer_quotes (
  id INTEGER PRIMARY KEY, enquiry_id INTEGER NOT NULL REFERENCES customer_enquiries(id),
@@ -988,6 +992,9 @@ SCHEMA_SQL += DEAL_CLOSER_SQL
 CHAT_SCHEMA_SQL = "\nCREATE TABLE IF NOT EXISTS chat_sessions (\n id TEXT PRIMARY KEY, ip_hash TEXT NOT NULL, created_at REAL NOT NULL,\n transcript TEXT NOT NULL DEFAULT '[]', styles TEXT NOT NULL DEFAULT '[]',\n files TEXT NOT NULL DEFAULT '[]', turns INTEGER NOT NULL DEFAULT 0,\n consent_at TEXT, enquiry_id INTEGER REFERENCES customer_enquiries(id));\nCREATE TABLE IF NOT EXISTS chat_usage (key TEXT PRIMARY KEY, count INTEGER NOT NULL);\n"
 
 MIGRATIONS: dict[int, dict] = {
+    55: {"description": "Zapier intake receipts and product identity",
+         "columns": [("customer_enquiries", "product_interest", "TEXT")],
+         "statements": [CUSTOMER_INTAKE_SQL]},
     54: {"description": "Website chat sessions and durable usage limits", "statements": [s for s in CHAT_SCHEMA_SQL.split(";") if s.strip()]},
     53: {"description": "Deal closer promises and digest markers", "statements": [s for s in DEAL_CLOSER_SQL.split(";") if s.strip()]},
     52: {"description": "Durable review-only daily firm trial counters", "statements": [DAILY_SQL]},

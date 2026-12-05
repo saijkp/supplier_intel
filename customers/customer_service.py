@@ -82,6 +82,114 @@ class CustomerService:
         self._sender, self._inbox, self._readiness = sender, inbox, readiness
         self._mailboxes = mailboxes
 
+    def intake_lead(self, **fields):
+        from zoneinfo import ZoneInfo
+        import phonenumbers
+
+        def phone(value):
+            if not value:
+                return ''
+            try:
+                number = phonenumbers.parse(value, 'GB')
+                if phonenumbers.is_possible_number(number):
+                    return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164)
+            except phonenumbers.NumberParseException:
+                pass
+            return ''
+
+        external = (fields.get('external_id') or '').strip()
+        with self.repo.transaction() as repo:
+            if external:
+                receipts = repo.rows('customer_intake_receipts', 'external_id=?', (external,), order='external_id')
+                if receipts:
+                    return {**{k: receipts[0][k] for k in ('customer_id', 'enquiry_id')}, 'created': False}
+            email = (fields.get('email') or '').strip().lower()
+            normalized_phone = phone(fields.get('phone'))
+            if fields.get('phone') and not normalized_phone:
+                raise ValueError('Phone must be a possible international or UK number')
+            if email and not EMAIL_RE.fullmatch(email):
+                raise ValueError('Email address is not valid')
+            if not email and not normalized_phone:
+                raise ValueError('At least one of phone or email is required')
+            service = CustomerService(repo=repo)
+            customers = repo.rows('customers')
+            customer = next((c for c in customers if normalized_phone and any(
+                phone(c.get(k)) == normalized_phone for k in ('phone', 'whatsapp'))), None)
+            customer = customer or next((c for c in customers if email and
+                                       (c.get('email') or '').strip().lower() == email), None)
+            if customer is None:
+                customer = service.create_customer(
+                    name=fields.get('name') or normalized_phone or email,
+                    phone=normalized_phone or None, email=email or None,
+                    location=fields.get('postcode'), source=fields.get('source'))
+            product = (fields.get('product_interest') or '').strip()
+            instant = datetime.now(timezone.utc)
+            cutoff = (instant - timedelta(days=14)).strftime('%Y-%m-%d %H:%M:%S')
+            candidates = repo.rows('customer_enquiries', 'customer_id=? AND created_at>=?',
+                                   (customer['id'], cutoff), order='created_at DESC, id DESC')
+            enquiry = next((e for e in candidates if e['status'] in OPEN_STATUSES and
+                            (e.get('product_interest') or '').strip().casefold() == product.casefold()), None)
+            created = enquiry is None
+            if created:
+                detail = '/'.join(v for v in (product, fields.get('timing')) if v)
+                title = f"[{product.upper() or 'ENQUIRY'}] {detail} - {fields.get('postcode') or ''} ({fields.get('source') or ''})"
+                enquiry = service.create_enquiry(customer['id'], title=title[:300], status='new',
+                    waiting_on='us', next_action='First reply today (WhatsApp/email) - price guide',
+                    next_action_due=instant.astimezone(ZoneInfo('Europe/London')).date().isoformat())
+                repo.update('customer_enquiries', enquiry['id'], product_interest=product)
+            # Preserve every supplied field, including the original payload, as evidence.
+            service.log(enquiry['id'], 'note', 'Zapier lead intake: ' + json.dumps(fields, ensure_ascii=False))
+            if external:
+                repo.insert('customer_intake_receipts', external_id=external,
+                            customer_id=customer['id'], enquiry_id=enquiry['id'])
+            return {'customer_id': customer['id'], 'enquiry_id': enquiry['id'], 'created': created}
+
+    def daily_digest(self):
+        from zoneinfo import ZoneInfo
+        instant = datetime.now(timezone.utc)
+        today = instant.astimezone(ZoneInfo('Europe/London')).date()
+        cutoff = (instant - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
+        customers = {c['id']: c for c in self.repo.rows('customers')}
+        contacts = {}
+        for a in self.repo.rows('customer_activities'):
+            if a['kind'] in INBOUND | CHASES:
+                pair = contacts.setdefault(a['enquiry_id'], {'in': '', 'out': ''})
+                key = 'in' if a['kind'] in INBOUND else 'out'
+                pair[key] = max(pair[key], a['occurred_at'])
+        sections = {k: [] for k in ('overdue', 'due_today', 'waiting_on_us', 'new', 'promises')}
+        for e in self.repo.rows('customer_enquiries', order="coalesce(next_action_due,'9999'), id"):
+            if e['status'] in CLOSED_STATUSES:
+                continue
+            due = (e.get('next_action_due') or '')[:10]
+            days = max(0, (today - datetime.strptime(due, '%Y-%m-%d').date()).days) if due else 0
+            row = {'id': e['id'], 'name': customers[e['customer_id']]['name'],
+                   'product': e.get('product_interest') or e['title'], 'days_overdue': days,
+                   'next_action': (e.get('next_action') or '')[:120]}
+            if due and due < today.isoformat():
+                sections['overdue'].append(row)
+            if due == today.isoformat():
+                sections['due_today'].append(row)
+            pair = contacts.get(e['id'], {'in': '', 'out': ''})
+            if e['waiting_on'] == 'us' and pair['in'] > pair['out']:
+                sections['waiting_on_us'].append({**row, 'last_inbound_at': pair['in']})
+            if cutoff <= e['created_at'] <= instant.strftime('%Y-%m-%d %H:%M:%S'):
+                sections['new'].append(row)
+            if 'PROMISE' in (e.get('next_action') or '').upper():
+                sections['promises'].append(row)
+        result = {'date': today.isoformat()}
+        text = []
+        labels = {'overdue': 'OVERDUE', 'due_today': 'DUE TODAY',
+                  'waiting_on_us': 'WAITING ON US (they wrote last)', 'new': 'NEW IN LAST 24H', 'promises': 'PROMISES'}
+        for key, rows in sections.items():
+            result[key] = {'count': len(rows), 'items': rows[:40]}
+            text.append(f"{labels[key]} ({len(rows)}; showing {min(40, len(rows))})")
+            for row in rows[:40]:
+                line = f"#{row['id']} | {row['name']} | {row['product']} | {row['days_overdue']} days overdue | {row['next_action']}"
+                text.append(' '.join(line.splitlines()))
+            text.append('')
+        result['text'] = '\n'.join(text)
+        return result
+
     # -- mail plumbing (lazy: nothing is constructed until a send or poll) ------
     def _mail(self):
         if self._sender is None or self._inbox is None:

@@ -53,3 +53,14 @@ async def require_api_token(authorization: str = Header(default="")) -> None:
     expected = f"Bearer {API_ACCESS_TOKEN}"
     if authorization != expected:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
+
+
+async def require_intake_token(x_intake_token: str = Header(default="")) -> None:
+    """Separate, fail-closed Zapier credential; never accepted on general API routes."""
+    import hmac
+    import os
+    token = os.getenv('ZAPIER_INTAKE_TOKEN')
+    if not token:
+        raise HTTPException(status_code=503, detail='ZAPIER_INTAKE_TOKEN is not configured')
+    if not hmac.compare_digest(x_intake_token.encode(), token.encode()):
+        raise HTTPException(status_code=401, detail='Invalid or missing intake token')
