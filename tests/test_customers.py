@@ -718,3 +718,154 @@ def test_migration_40_preserves_existing_lead(tmp_path, monkeypatch):
     lead = repo.get('customer_inbox_leads', lead_id)
     assert lead['excerpt'] == 'Original'
     assert lead['form_fields'] == {} and lead['full_text'] is None
+
+
+# Zapier endpoints use the same isolated customer database fixture.
+@pytest.fixture
+def intake_client(svc, monkeypatch):
+    from fastapi import FastAPI
+    from api.customers import router, get_customer_service
+    monkeypatch.setenv('ZAPIER_INTAKE_TOKEN', 'intake-test')
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_customer_service] = lambda: svc
+    with TestClient(app, headers={'X-Intake-Token': 'intake-test'}) as client:
+        yield client
+
+
+@pytest.mark.parametrize('method,path', [('post', '/customers/intake/lead'), ('get', '/customers/digest/daily')])
+def test_zapier_auth(intake_client, monkeypatch, method, path):
+    call = getattr(intake_client, method)
+    args = {'json': {'email': 'a@example.com'}} if method == 'post' else {}
+    assert call(path, **args).status_code == 200
+    assert call(path, headers={'X-Intake-Token': 'wrong'}, **args).status_code == 401
+    intake_client.headers.clear()
+    assert call(path, **args).status_code == 401
+    monkeypatch.delenv('ZAPIER_INTAKE_TOKEN')
+    assert call(path, **args).status_code == 503
+
+
+def test_intake_dedupe_and_receipts(svc, intake_client):
+    payload = {'phone': '07700 900123', 'email': 'COLIN@example.com', 'product_interest': 'Kitchen',
+               'external_id': 'meta-123', 'timing': 'March', 'postcode': 'M7 1AL',
+               'source': 'Meta lead form', 'raw': {'lead': 123}, 'budget': '5000'}
+    first = intake_client.post('/customers/intake/lead', json=payload).json()
+    assert first['customer_id'] == svc.c['id'] and first['created']
+    enquiry = svc.get_enquiry(first['enquiry_id'])
+    assert enquiry['waiting_on'] == 'us' and enquiry['status'] == 'new'
+    assert enquiry['title'] == '[KITCHEN] Kitchen/March - M7 1AL (Meta lead form)'
+    assert '"lead": 123' in enquiry['activities'][0]['summary']
+    before = len(enquiry['activities'])
+    again = intake_client.post('/customers/intake/lead', json=payload).json()
+    assert again == {**first, 'created': False}
+    assert len(svc.get_enquiry(first['enquiry_id'])['activities']) == before
+    payload['external_id'] = 'meta-124'
+    assert intake_client.post('/customers/intake/lead', json=payload).json() == again
+    assert len(svc.get_enquiry(first['enquiry_id'])['activities']) == before + 1
+    svc.repo.update('customer_enquiries', first['enquiry_id'], created_at='2020-01-01 00:00:00')
+    payload['external_id'] = 'meta-125'
+    assert intake_client.post('/customers/intake/lead', json=payload).json()['created']
+    payload.update(external_id='meta-126', product_interest='Wardrobes', phone=None)
+    assert intake_client.post('/customers/intake/lead', json=payload).json()['customer_id'] == svc.c['id']
+
+
+def test_intake_validation_and_new_customer(intake_client, svc):
+    assert intake_client.post('/customers/intake/lead', json={}).status_code == 422
+    assert intake_client.post('/customers/intake/lead', json={'phone': 'bad'}).status_code == 400
+    assert intake_client.post('/customers/intake/lead', json={'email': 'bad'}).status_code == 400
+    row = intake_client.post('/customers/intake/lead', json={'phone': '020 7946 0958'}).json()
+    assert svc.get_customer(row['customer_id'])['phone'] == '+442079460958'
+    assert intake_client.get('/customers').status_code in (401, 503)
+
+
+def test_intake_closed_and_holding_do_not_suppress(svc):
+    first = svc.intake_lead(email='fresh@example.com', product_interest='Sofa')
+    svc.close_enquiry(first['enquiry_id'], outcome='lost', close_reason='timing')
+    second = svc.intake_lead(email='fresh@example.com', product_interest='Sofa')
+    assert second['created'] and second['enquiry_id'] != first['enquiry_id']
+    svc.update_enquiry(second['enquiry_id'], status='paused')
+    assert svc.intake_lead(email='fresh@example.com', product_interest='Sofa')['created']
+
+
+def test_digest_sections_counts_and_contact_order(svc, intake_client):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo('Europe/London')).date()
+    for i in range(42):
+        e = svc.create_enquiry(svc.c['id'], title='Kitchen', waiting_on='us',
+            next_action='PROMISE ' + 'x' * 140,
+            next_action_due=(today - timedelta(days=i+1)).isoformat())
+        svc.log(e['id'], 'email_in', 'Plans', occurred_at='2026-01-01 10:00:00')
+    due = svc.create_enquiry(svc.c['id'], title='Today', waiting_on='us', next_action_due=today.isoformat())
+    svc.log(due['id'], 'email_in', 'Hi', occurred_at='2026-01-01 09:00:00')
+    svc.log(due['id'], 'call_out', 'Reply', occurred_at='2026-01-01 10:00:00')
+    # Inbound logging sets the due date; restore dates for digest assertions.
+    for e in svc.repo.rows('customer_enquiries'):
+        if e['title'] == 'Kitchen':
+            svc.repo.update('customer_enquiries', e['id'], next_action_due=(today-timedelta(days=e['id'])).isoformat())
+    closed = svc.create_enquiry(svc.c['id'], title='Closed PROMISE', next_action='PROMISE')
+    svc.close_enquiry(closed['id'], outcome='lost', close_reason='price')
+    result = intake_client.get('/customers/digest/daily').json()
+    assert result['waiting_on_us']['count'] == 42
+    assert result['promises']['count'] == 42 and len(result['promises']['items']) == 40
+    assert len(result['overdue']['items']) == 40
+    days = [r['days_overdue'] for r in result['overdue']['items']]
+    assert days == sorted(days, reverse=True)
+    assert due['id'] in [r['id'] for r in result['due_today']['items']]
+    assert closed['id'] not in [r['id'] for r in result['new']['items']]
+    assert all(len(r['next_action']) <= 120 for r in result['promises']['items'])
+    assert 'they wrote last' in result['text'] and 'PROMISES (42; showing 40)' in result['text']
+
+
+def test_intake_transaction_rolls_back(svc, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError('simulated failure')
+    monkeypatch.setattr(CustomerService, 'create_enquiry', fail)
+    with pytest.raises(RuntimeError):
+        svc.intake_lead(email='rollback@example.com', external_id='rollback')
+    assert not svc.repo.rows('customers', 'email=?', ('rollback@example.com',))
+
+
+@pytest.mark.parametrize('same_external', [True, False])
+def test_intake_concurrent_requests_are_serialized(svc, same_external):
+    from concurrent.futures import ThreadPoolExecutor
+    def submit(i):
+        return svc.intake_lead(email='concurrent@example.com', product_interest='Kitchen',
+                               external_id='concurrent-' + ('same' if same_external else str(i)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rows = list(pool.map(submit, range(2)))
+    assert len({r['customer_id'] for r in rows}) == 1
+    assert len({r['enquiry_id'] for r in rows}) == 1
+    assert sum(r['created'] for r in rows) == 1
+    notes = svc.get_enquiry(rows[0]['enquiry_id'])['activities']
+    assert len(notes) == (2 if same_external else 3)  # creation + intake notes
+
+
+def test_digest_uk_date_and_rolling_window(svc, monkeypatch):
+    from datetime import datetime, timezone
+    import customers.customer_service as module
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 5, 23, 30, tzinfo=timezone.utc).astimezone(tz)
+    monkeypatch.setattr(module, 'datetime', Clock)
+    e = svc.create_enquiry(svc.c['id'], title='Midnight', next_action_due='2026-07-06')
+    svc.repo.update('customer_enquiries', e['id'], created_at='2026-07-04 23:30:00')
+    result = svc.daily_digest()
+    assert result['date'] == '2026-07-06'
+    assert e['id'] in [r['id'] for r in result['due_today']['items']]
+    assert e['id'] in [r['id'] for r in result['new']['items']]
+    svc.repo.update('customer_enquiries', e['id'], created_at='2026-07-04 23:29:59')
+    assert e['id'] not in [r['id'] for r in svc.daily_digest()['new']['items']]
+
+
+def test_zapier_schema_upgrade_preserves_customer(svc):
+    from storage.database import connection_scope
+    with connection_scope(svc.repo.db_path) as conn:
+        conn.execute('DROP TABLE customer_intake_receipts')
+        conn.execute('ALTER TABLE customer_enquiries DROP COLUMN product_interest')
+        conn.execute('DELETE FROM schema_migrations WHERE version=55')
+    initialise_schema(svc.repo.db_path)
+    initialise_schema(svc.repo.db_path)
+    assert svc.get_customer(svc.c['id'])['name'] == 'Colin Fennelly'
+    assert svc.intake_lead(email='upgrade@example.com', external_id='upgrade')['created']
