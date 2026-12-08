@@ -249,3 +249,27 @@ retain incoterms, MOQ, lead time and evidence; they do not choose a winner.
 PDF, XLSX, CSV and TXT attachments are supported (10 MB/file, bounded text).
 Scanned PDFs and unreadable files require manual review. Polling is manual;
 there is no scheduled inbox access or marketplace-account automation.
+
+## Always-on cloud next-move drafter
+
+Railway defaults to `DRAFTER=claude_api` after intake, using the owner-managed
+`ANTHROPIC_API_KEY`. Usage, daily budgets and private rate-card uploads are
+documented in DEPLOY.md (Amendment 2). All moves still pass the existing guards
+and approval rules. Cloud drafting and email work with the laptop off; WhatsApp
+still needs the human Chrome desk.
+
+## Optional hourly local fallback
+
+Run `python scripts/closer_runner.py` for a dry run, then use `--submit` to store
+validated draft moves. It never sends messages. Configure the local environment
+as described in DEPLOY.md; rate cards are local text, Markdown, CSV or JSON files.
+Codex CLI must already be installed and authenticated on the owner's laptop.
+
+In Windows Task Scheduler, create a task under the owner's account. Trigger daily,
+repeat every hour indefinitely, and choose **Do not start a new instance** if
+already running. Set Program to the full path of the chosen Python executable,
+Arguments to `scripts/closer_runner.py --submit`, and Start in to this worktree.
+Set the environment in the owner's session or a local wrapper outside the repo;
+never put tokens into task arguments or committed files. Test manually in dry-run
+mode before enabling submissions. The separate human WhatsApp desk ingests chat
+rows and reports verified outcomes using DEPLOY.md's contract.

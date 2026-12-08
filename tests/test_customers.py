@@ -225,13 +225,15 @@ def test_api_round_trip(svc, monkeypatch):
 # -- not responding after 3 unanswered contacts --------------------------------------
 
 def test_three_unanswered_contacts_move_to_not_responding(svc):
+    from datetime import datetime, timedelta, timezone
+    last_chase = datetime.now(timezone.utc) - timedelta(days=1)
     eid = svc.e['id']
-    svc.log(eid, 'email_out', 'chase 1', occurred_at='2026-11-01 09:00:00')
-    svc.log(eid, 'call_out', 'chase 2', occurred_at='2026-11-02 09:00:00')
+    svc.log(eid, 'email_out', 'chase 1', occurred_at=(last_chase-timedelta(days=2)).isoformat())
+    svc.log(eid, 'call_out', 'chase 2', occurred_at=(last_chase-timedelta(days=1)).isoformat())
     assert svc.repo.get('customer_enquiries', eid)['status'] == 'qualifying'
-    svc.log(eid, 'whatsapp_out', 'chase 3', occurred_at='2026-11-03 09:00:00')
+    svc.log(eid, 'whatsapp_out', 'chase 3', occurred_at=last_chase.isoformat())
     e = svc.repo.get('customer_enquiries', eid)
-    assert e['status'] == 'not responding' and e['next_action_due'] == '2026-12-03'
+    assert e['status'] == 'not responding' and e['next_action_due'] == (last_chase+timedelta(days=30)).date().isoformat()
     assert svc.list_enquiries(status='not responding')[0]['unanswered_contacts'] == 3
     # Kept, never closed: not overdue until the monthly re-check date.
     assert svc.list_enquiries(due_only=True) == []

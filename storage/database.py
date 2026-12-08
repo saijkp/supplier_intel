@@ -27,7 +27,7 @@ from config.settings import DB_PATH
 logger = logging.getLogger(__name__)
 
 # Bump this and add a migration function below whenever the schema changes.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 57
 
 
 # ═══════════════════════════════════════════════════════════
@@ -917,7 +917,13 @@ CREATE INDEX IF NOT EXISTS idx_customer_inbox_leads_status ON customer_inbox_lea
 """
 
 SCHEMA_SQL += RFQ_SCHEMA_SQL
+from storage.closer_schema import COLUMNS as _CLOSER_FRESH_COLUMNS, SQL as CLOSER_SQL
+CUSTOMER_SCHEMA_SQL = CUSTOMER_SCHEMA_SQL.replace(
+    "resume_status TEXT,", "resume_status TEXT," + ",".join(n+" "+t for n,t in _CLOSER_FRESH_COLUMNS) + ",")
 SCHEMA_SQL += CUSTOMER_SCHEMA_SQL
+SCHEMA_SQL += CLOSER_SQL
+from storage.closer_cloud_schema import SQL as CLOSER_CLOUD_SQL
+SCHEMA_SQL += CLOSER_CLOUD_SQL
 CUSTOMER_INTAKE_SQL = """CREATE TABLE IF NOT EXISTS customer_intake_receipts (
  external_id TEXT PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id),
  enquiry_id INTEGER NOT NULL REFERENCES customer_enquiries(id));"""
@@ -991,7 +997,14 @@ SCHEMA_SQL += DEAL_CLOSER_SQL
 
 CHAT_SCHEMA_SQL = "\nCREATE TABLE IF NOT EXISTS chat_sessions (\n id TEXT PRIMARY KEY, ip_hash TEXT NOT NULL, created_at REAL NOT NULL,\n transcript TEXT NOT NULL DEFAULT '[]', styles TEXT NOT NULL DEFAULT '[]',\n files TEXT NOT NULL DEFAULT '[]', turns INTEGER NOT NULL DEFAULT 0,\n consent_at TEXT, enquiry_id INTEGER REFERENCES customer_enquiries(id));\nCREATE TABLE IF NOT EXISTS chat_usage (key TEXT PRIMARY KEY, count INTEGER NOT NULL);\n"
 
+from storage.closer_schema import COLUMNS as CLOSER_COLUMNS, statements as closer_statements
+
 MIGRATIONS: dict[int, dict] = {
+    57: {"description": "Cloud drafter usage, history and private rate cards",
+         "statements": [s for s in CLOSER_CLOUD_SQL.split(";") if s.strip()]},
+    56: {"description": "Deal closer v2 ledger, WhatsApp intake and durable outbox",
+         "columns": [("customer_enquiries", n, t) for n,t in CLOSER_COLUMNS],
+         "statements": closer_statements()},
     55: {"description": "Zapier intake receipts and product identity",
          "columns": [("customer_enquiries", "product_interest", "TEXT")],
          "statements": [CUSTOMER_INTAKE_SQL]},

@@ -1,0 +1,245 @@
+CODEX REPORT - Deal closer v2 (8 Dec 2026)
+
+Scope and amendment
+The 18:50 amendment takes precedence. Removed both abandoned cloud transport
+modules and their route registrations. There is no WhatsApp provider sender,
+webhook, template registry, media download or provider credential configuration.
+WhatsApp is a human Chrome reply desk; existing manual screenshot intake stays.
+No deployment, push, merge, commit, paid/live API invocation or real send was run.
+
+Built
+- Migration 56: enquiry stage/value/channel activity ledger, supplier contact
+  mappings, raw Chrome WhatsApp rows, triage, durable move outbox.
+- Authenticated Chrome ingest with normalized phone-only resolution and stable
+  chat/direction/timestamp/text hash deduplication. Known groups map by chat key.
+  Unknown numbers create enquiries before triage; unmapped groups remain triage.
+- Working-hour playbook queue with last 30 timeline entries, promises, deadline
+  hook, urgent unanswered inbound and stage dwell. Calls are encouraged early.
+- Codex/fake drafter, strict JSON validation, local rate card loading, dry-run
+  default runner and explicit future cloud-drafter extension point.
+- Deterministic recipient/privacy/payment/VAT/fee/date/price/content checks,
+  approval review, bulk commands, editable PWA approval cards, Today close list.
+- Chrome outbox ready_for_desk handoff: GET reserves capacity atomically and
+  returns an item only once. Warm-contact evidence, opt-out, UK working hours,
+  hourly/day/global caps and chaser caps apply before handoff. Human result
+  reporting logs verified sends; failed/ambiguous outcomes never auto-retry.
+- Existing Zoho customer email path behind EMAIL_SEND_ENABLED=false by default.
+- Desk heartbeat (including empty successful scans), 48-hour per-deal gaps and
+  two-working-hour desk-down alert. Daily close list and 08:00/16:30 digest.
+- Existing enquiry status/close/log operations synchronize ledger fields.
+
+Files (including useful partial work retained)
+api/app.py, api/closer_v2.py
+customers/closer_contacts.py, closer_drafter.py, closer_guardrails.py, closer_v2.py,
+customers/customer_service.py, customers/deal_closer.py
+storage/database.py, storage/closer_schema.py
+frontend/index.html, frontend/closer.js, frontend/sw.js
+scripts/closer_runner.py
+README.md, DEPLOY.md
+tests/test_closer_v2.py, tests/test_deal_closer.py and existing tests that pin the
+schema version (updated from 55 to 56).
+Deleted partial files: api/whatsapp_cloud.py, customers/whatsapp_cloud.py.
+
+Migration
+56 is an unshipped migration, rewritten to match the amendment. Apply only after
+review. Do not deploy the abandoned partial migration. Production was not touched.
+Fresh schema and repeated initialization are tested; no template/webhook tables.
+
+Railway setup for Claude (after review, no deployment performed here)
+EMAIL_SEND_ENABLED=false
+CLOSER_DAILY_AUTOSEND_MAX=30
+CLOSER_BALLPARK_AUTOSEND=false
+CLOSER_DESK_WA_MAX_PER_HOUR=15
+CLOSER_DESK_WA_MAX_PER_DAY=40
+DEAL_CLOSER_DIGEST_TO=<owner digest address>
+Keep existing API token, Zoho configuration and always-on scheduler.
+Seed supplier_contacts from the owner's verified CSV with real supplier IDs;
+never infer IDs from labels. Group mappings use chat_id (e.g. group:Supplier Group A).
+No supplier CSV was provided, so no invented supplier mappings were seeded.
+
+Laptop only
+DRAFTER=codex; CLOSER_RATECARD_DIR=<local private folder>;
+SUPPLIER_INTEL_API_URL; SUPPLIER_INTEL_API_TOKEN.
+Task Scheduler runs the configured Python, scripts/closer_runner.py --submit,
+hourly, with overlapping instances disabled. Start with its default dry run.
+The Chrome desk itself is Claude on the laptop, outside this repo.
+
+BSP webhook URL and template texts
+Not applicable: forbidden by the amendment. Configure neither.
+Use POST /deal-closer/whatsapp/ingest with the existing API bearer token.
+GET /deal-closer/desk/outbox reserves ready messages. After manually sending and
+checking the final chat row, POST /deal-closer/desk/outbox/{id}/result with status,
+sent_at and evidence_text. See DEPLOY.md for exact JSON.
+A lost desk response leaves an item reserved for reconciliation, never reissue.
+
+Report destination
+This report is stored in the worktree because the requested Desktop destination
+is outside this restricted session's writable roots. Claude should copy this file
+to C:/Users/HP/Desktop/IK ENG Customer Enquiries/
+CODEX REPORT - Deal closer v2 (8 Dec).txt.
+
+Validation
+- Final focused run: 44 passed in 16.47s (tests/test_closer_v2.py and
+  tests/test_deal_closer.py, with pytest cache disabled).
+- API integration tests: 184 passed in 200.36s.
+- Repository regression tests: 102 passed in 40.13s.
+- Python syntax parsing, node --check frontend/closer.js and git diff --check pass.
+
+FULL SUITE IS NOT VERIFIED / NOT A CLEAN PASS
+The plain full-suite command hit Windows permission errors in leftover pytest
+cache directories and pytest temporary directories. A process-only workaround
+made temporary directory creation retain inherited permissions. This allowed the
+isolated checks above. No application behavior was changed for this workaround.
+A four-worker full-suite attempt produced multiple failures and was stopped near
+28 percent. Isolated API tests passed; the full-run failures have not been
+explained and must not be labelled pre-existing. A serial diagnostic was also
+stopped while advancing slowly through existing outreach tests.
+Claude must rerun python -m pytest -q in its normal environment and investigate
+all failures before committing. The original brief assigns the full suite and
+commit to Claude. No .git writes or commits were performed here.
+
+Remaining operational setup
+Complete full-suite validation, copy this report to the requested Desktop
+location, load the verified supplier CSV, dry-run the laptop runner and desk,
+then explicitly enable approved email automation. No browser reader, Windows
+scheduled task, Railway environment or supplier seed was installed or changed.
+
+Cleanup limitation
+Automatic approval review rejected recursive deletion of the generated .closer-*
+test directories, including a retry using explicit verified workspace paths.
+The only stated reason was "blocked by policy". These temporary test databases
+remain in the worktree and must not be committed. Root closer-*.txt files are
+transient test logs, not application files. No running test process is required.
+
+
+AMENDMENT 2
+8 Dec 2026, owner-approved cloud drafter amendment (19:00)
+
+Implemented in the existing feat/deal-closer-v2 worktree. Earlier work and
+unrelated existing modifications were retained. No deploy, push, merge, commit,
+live model/provider call, production API operation or actual send was performed.
+All new integration tests use SDK/mailbox fakes. No internal workbook was added.
+
+Cloud execution
+- DRAFTER now defaults to claude_api. ClaudeApiDrafter lazily constructs the
+  official anthropic.Anthropic() client, using its built-in two retries and
+  environment credentials. requirements.txt includes anthropic>=1.6.0.
+- CLOSER_LLM_MODEL defaults to claude-opus-5-5; effort defaults to medium.
+  Requests use output_config.format with the runner's canonical Move model.
+  The official SDK transform_schema adapts unsupported schema bounds into
+  descriptions; local Pydantic validation still enforces all bounds, enums,
+  extra-field restrictions, correct deal ID and custom range/stage validators.
+- No thinking configuration, budget_tokens, temperature, top_p or assistant
+  prefill. Stable cached system block comes first: playbook, deterministic
+  guardrails, company facts, private cached card data/customer-safe guide rules.
+  Per-deal context, timeline, open promises and customer quotes are user data.
+- stop_reason refusal is checked before content. Retry via beta messages with
+  server-side-fallback-2026-07-01 and fallbacks=default. Continued refusal creates
+  a queued approval card labelled drafter refused, with no message/send action.
+  Invalid/truncated output likewise requires owner review and cannot auto-send.
+- Rate limits, 5xx and connection errors leave deals eligible next tick. Other
+  SDK/configuration errors produce sanitized health alerts, never raw errors,
+  credentials or response bodies. The scheduler catches drafter failures.
+
+Migration and cost controls
+- Added migration 57 without rewriting migration 56: closer_llm_usage,
+  closer_draft_history and closer_ratecards. Fresh/repeated initialization and
+  upgrade from v56 are tested, preserving existing customer enquiries.
+- Usage records include input/output/cache read/cache creation tokens, request
+  ID, model, timestamp, outcome and estimated USD for every completed/error call.
+  Cached reads are conservatively estimated at full input price; cache writes
+  at 1.25x input. Unknown usage on API exceptions is stored as zero, not invented.
+- Daily UK-day stop threshold defaults to USD 5, prices USD 4/20 per MTok, and
+  max 10 deals/tick. Checked before every call, including refusal fallback.
+  A completing call can exceed the threshold: this is an estimated stop, not a
+  hard provider billing cap. Budget rollover and digest stop text are tested.
+- Durable deal fingerprints skip unchanged deals, except newly crossed or
+  renewed dwell intervals. Existing pending/ambiguous sends are preserved;
+  stale unsent drafts are invalidated. Context changes during a model request
+  discard its output and leave the updated deal eligible for a fresh draft.
+- Single-process drafting lock prevents overlapping worker ticks in the existing
+  single-instance architecture. Do not configure multiple scheduler processes.
+
+Private rate cards
+- Authenticated multipart POST /deal-closer/ratecards accepts field file:
+  xlsx/pdf/txt, at most 10 MiB. GET lists names/sizes/parsed-at times and IDs,
+  without exposing cached internal card text.
+- Originals use random filenames in closer-ratecards beside the DB. Uploads
+  reject a DB path inside the checkout: configure the DB on Railway's persistent
+  volume. Names are sanitized. No upload or private rate-card file was created
+  in the repository. Same-name uploads replace active summaries; previous raw
+  files remain on the private volume.
+- openpyxl reads cached values without executing formulas, bounded to 2,000
+  rows/sheet, 40 columns and 60,000 chars/card. PDF reads up to 30 text pages;
+  scanned/unreadable files are rejected. Aggregate prompt card data is capped at
+  100,000 chars and fetched from the cached SQLite summaries.
+- Internal costs are explicitly private. Only explicitly customer-safe guide
+  numbers support ballparks; absent guide data requires approval, no invention.
+
+Worker and fallback
+- Existing always-on tick drafts after intake, before digest generation, then
+  uses the same submit/policy/outbox path. Routine + passing guardrails: email
+  uses EMAIL_SEND_ENABLED, WhatsApp becomes ready_for_desk. All other moves need
+  approval. Existing daily caps, quiet hours, consent/contact and privacy guards
+  are retained. WhatsApp sending still needs the human Chrome desk/laptop.
+- Cloud drafting, email replies/chasers/ballparks and close-list/digests run on
+  Railway with the laptop off once the owner configures the key and reviews the
+  normal deployment/send switches. No switch was enabled here.
+- DRAFTER=codex disables worker cloud drafting. The local fallback runner stays
+  Codex-only and cannot accidentally invoke unaccounted cloud calls.
+- DEPLOY.md documents every requested environment variable, private volume,
+  authenticated rate-card routes, budget limitations and local fallback.
+
+Validation and remaining environment blocker
+- Final fake cloud tests: 18 passed in 31.61s, including current as_of context,
+  unchanged-time suppression, schema/range validation, refusal/fallback, budget
+  stop/rollover, usage, API errors, cached system block, no forbidden parameters,
+  max-deal cap, private uploads, migration and intake/suggestion error isolation.
+- Combined cloud/v2/worker/customer check: 140 passed in 126.29s. Subsequent final
+  as_of context adjustment was covered by the 18-test cloud rerun above.
+- Isolated API regression suite: 184 passed in 183.53s.
+- Buyer repository checks: 20 passed in 7.01s.
+- Syntax parsing and git diff --check pass.
+- Completed full test suite (eight pytest workers, fake cloud SDK/mailboxes):
+  3326 passed, 25 failed in 707.84s. THIS IS NOT A CLEAN FULL-SUITE PASS.
+- Four failures in that completed run came from existing stale fixtures:
+  test_next_actions expected shell-v3 rather than v4, its Node harness omitted
+  the new close-list widget stub, the outreach frontend harness sliced at the
+  old eager initialization line, and test_phase3 used a June shipment which is
+  no longer recent in December. Those fixtures were corrected without changing
+  application behavior. Reruns: next-actions 2 passed; outreach frontend 1 passed;
+  supplier scoring 1 passed. The earlier customer recheck-date fixture was also
+  changed to relative dates and passed before the completed full run.
+- Remaining 21 failures are real Playwright browser checks: 18 site-collector
+  tests, one Chromium health check, one RFQ browser test and one workspace browser
+  test. Reproduced independently: asyncio Windows subprocess pipe creation raises
+  PermissionError [WinError 5] before the Playwright driver/Chromium can start.
+  These tests were NOT removed, skipped, mocked or labelled clean. Run the full
+  suite in an unrestricted environment before committing; no commit was made.
+- The full run used test-process-only workarounds for Windows directory ACLs and
+  tldextract's inaccessible C:/Users/HP/.cache lock: mkdir retains inherited
+  permissions; tldextract uses its bundled suffix snapshot with cache disabled,
+  with no suffix-list network fetch. No application behavior was patched for
+  these workarounds. DRAFTER=codex in the broad test process prevents incidental
+  cloud calls; new cloud tests explicitly inject fakes and select claude_api.
+- All newly created test directories/scripts/artifacts are in system temp.
+  Full JUnit evidence:
+  C:/Users/HP/AppData/Local/Temp/closer-offline-1155d05feff04620ae36564835438062/results.xml
+  Reproducible test-only bootstrap: C:/Users/HP/AppData/Local/Temp/closer-offline-suite.py
+  Earlier stopped diagnostic runs were superseded by the completed run above.
+
+Final details
+- Each context pack includes an as_of timestamp in the user message, excluded
+  from durable fingerprints so time passing alone does not spend a model call.
+- Drafting and digests have independent error boundaries from intake/suggestions.
+- README.md and the older DEPLOY.md section now identify cloud drafting as the
+  default and Codex as the optional laptop fallback, removing the stale extension
+  point wording. Existing test schema pins were updated to migration 57.
+- New files: customers/closer_ratecards.py, storage/closer_cloud_schema.py,
+  tests/test_closer_cloud.py. Existing drafter, v2 service/API, worker, runner,
+  requirements, deployment docs and this report were updated.
+- Model availability, provider response behavior and the fallback beta remain
+  deliberately unverified live. Owner sets ANTHROPIC_API_KEY in Railway himself,
+  uploads private cards to the configured persistent-volume endpoint, reviews
+  migration 57 and send switches, and performs normal deployment only afterward.
+  No deployment, credential, real mailbox or production record was changed here.

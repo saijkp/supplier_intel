@@ -20,9 +20,9 @@ class Sender:
     def send(self,message): self.sent.append(message); return 'fake:1'
 
 @pytest.fixture
-def service():
-    # Flat test file avoids restricted Windows temporary-directory ACLs.
-    path=Path(__file__).resolve().parents[1] / ('dc-test-'+uuid4().hex+'.sqlite')
+def service(tmp_path,monkeypatch):
+    monkeypatch.setenv('DRAFTER','codex')
+    path=tmp_path/'deal-closer.sqlite'
     initialise_schema(path)
     customer=CustomerService(CustomerRepository(path),mailboxes={})
     sender=Sender()
@@ -126,7 +126,7 @@ def test_supplier_working_days_link_and_waiting(service):
 def test_migration_is_idempotent(service):
     from storage.database import get_schema_version
     initialise_schema(service.repo.db_path)
-    assert get_schema_version(service.repo.db_path)==55
+    assert get_schema_version(service.repo.db_path)==57
 
 def test_zoho_customer_pagination_fake_only():
     from rfq.zoho_mail import ZohoInbox
