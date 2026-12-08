@@ -1,4 +1,4 @@
-﻿"""Cloud-only review worker. Its sole send capability is the fixed-owner digest.
+﻿"""Always-on intake, cloud drafting, guarded outbox and fixed-owner digests.
 Manually logged whatsapp_out activities use the same suggestion path as email_out.
 """
 import asyncio
@@ -147,8 +147,20 @@ class DealCloserService:
         sections=[('new_leads','New leads / triage'),('promises','Promises due today / overdue'),('overdue_actions','Overdue next actions'),('supplier_chases','Supplier chases due'),('waiting_on_customer','Waiting on customer'),('missing_fields','Missing action / owner'),('promise_suggestions','Promise suggestions (confirm first)')]
         def short(value):
             return ' '.join(str(value or '').split())[:220]
+        from customers.closer_v2 import CloserV2Service
+        close_list=CloserV2Service(self.customers,self.clock).close_list()
         body='\n\n'.join(title+'\n'+('\n'.join(f"{x.get('reference') or x.get('enquiry') or 'New lead'}: {short(x['what'])} | due {x['due'] or 'unset'} | {x['suggested_action']}" for x in groups[key]) or 'None') for key,title in sections)
-        return dict(generated_at=now.isoformat(),groups=groups,counts={k:len(v) for k,v in groups.items()},content=body)
+        close_lines=['Daily close list']
+        for key in ('urgent','calls','closest_to_deposit'):
+            close_lines.append(key.upper()+': '+('; '.join(str(p['ledger']['reference'])+' '+str(p['ledger'].get('blocker_note') or p['playbook']['goal']) for p in close_list[key]) or 'None'))
+        close_lines.append('Desk health: '+json.dumps(close_list['desk_health']))
+        close_lines.append('Owner approvals: '+str(len(close_list['owner'])))
+        close_lines.append('Cloud drafter: '+json.dumps(close_list['llm']))
+        if close_list['llm']['budget_reached']:
+            close_lines.append('Drafting stopped: daily LLM budget reached; resumes on the next UK day.')
+        close_lines.append('Yesterday: '+json.dumps(close_list['yesterday']))
+        body='\n'.join(close_lines)+'\n\n'+body
+        return dict(close_list=close_list,generated_at=now.isoformat(),groups=groups,counts={k:len(v) for k,v in groups.items()},content=body)
 
     def digest(self, slot):
         now=self.clock().isoformat()
@@ -195,11 +207,19 @@ class DealCloserService:
                     else:
                         self.customers.convert_lead(lead['id'],name=fields.get('name') or fields.get('email') or 'Website enquiry')
             self.suggest()
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+        try:
+            from customers.closer_v2 import CloserV2Service
+            CloserV2Service(self.customers, self.clock).tick()
+        except Exception as exc:
+            errors.append('Closer v2: '+type(exc).__name__)
+        try:
             summary=self.summary()
             self.state('counts',summary['counts'])
             current=self.clock().astimezone(UK)
             # Catch slots missed during a short restart, without sending yesterday's digest.
-            for hour,minute in ((7,30),(16,30)):
+            for hour,minute in ((8,0),(16,30)):
                 if (current.hour,current.minute)>=(hour,minute):
                     outcome=self.digest(f'{current.date()} {hour:02}:{minute:02}')
                     if outcome['status']=='review required': errors.append('Digest requires review')
@@ -210,7 +230,9 @@ class DealCloserService:
         return self.health()
 
     def health(self):
-        return {k:self.state(k) for k in ('last_tick_at','last_digest_at','counts','errors','digest_error')}
+        from customers.closer_v2 import CloserV2Service
+        return {**{k:self.state(k) for k in ('last_tick_at','last_digest_at','counts','errors','digest_error')},
+                'llm':CloserV2Service(self.customers,self.clock).llm_health()}
 
 
 async def run(get_db_path):

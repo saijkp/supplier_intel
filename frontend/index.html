@@ -761,7 +761,7 @@ dialog#auditDetailDialog,#view-compare,#view-search,#view-bulk,#view-jobs{--ink-
       <button data-view="audit">Audit</button>
       <button data-view="quotes">Quotes</button>
       <button data-view="customers">Customers</button>
-      <button data-view="status">Status</button>
+      <button data-view="status">Status</button><button data-view="approve">Approve</button>
     </nav>
     <div class="conn">
       <button id="themeToggle" aria-label="Change colour theme">Theme: System</button><span class="dot" id="connDot"></span>
@@ -777,7 +777,8 @@ dialog#auditDetailDialog,#view-compare,#view-search,#view-bulk,#view-jobs{--ink-
 <main class="wrap">
 <form id="globalSearch" role="search"><label for="globalQuery">Search customers, enquiries and suppliers</label><div class="row"><input class="input" id="globalQuery" type="search" placeholder="Name, email or phone" required><button class="btn" type="submit">Search</button></div><div id="globalResults" aria-live="polite"></div></form>
 <nav id="researchTabs" class="hidden" aria-label="Research tools"></nav>
-<section id="view-today" class="hidden"><div class="panel"><div class="panel-head"><div><p class="eyebrow">YOUR DAILY WORKSPACE</p><h1>Next actions</h1><p class="hint">Next actions, most urgent first.</p></div><button class="btn" id="todayRefresh">Refresh</button></div><div class="panel-body"><p id="todayNotice" role="status"></p><div id="outreachHealth" role="status"></div><div id="todayList"><div class="skeleton" aria-label="Loading daily work"></div></div></div></div></section>
+<section id="view-approve" class="hidden"><div class="panel"><div class="panel-head"><h1>Approve next moves</h1><button class="btn" id="closerRefresh">Refresh</button><button class="btn" id="closerRoutine">Approve all routine</button></div><div class="panel-body"><p id="closerNotice" role="status"></p><div id="closerCards"></div></div></div></section>
+<section id="view-today" class="hidden"><div class="panel"><div class="panel-head"><div><p class="eyebrow">YOUR DAILY WORKSPACE</p><h1>Next actions</h1><p class="hint">Next actions, most urgent first.</p></div><button class="btn" id="todayRefresh">Refresh</button></div><div class="panel-body"><p id="todayNotice" role="status"></p><div id="outreachHealth" role="status"></div><div id="closerToday"></div><div id="todayList"><div class="skeleton" aria-label="Loading daily work"></div></div></div></div></section>
 <section id="view-projects" class="hidden">
  <div class="panel"><div class="panel-head"><div><h1>Projects</h1><p class="hint">New fit projects this week. Enrolment creates an unapproved outreach draft.</p></div><button class="btn" id="planningRefresh">Refresh</button></div><div class="panel-body"><p id="planningNotice" role="status"></p><div id="planningProjects"></div></div></div>
 </section>
@@ -1387,10 +1388,11 @@ $("nav").addEventListener("click", (e) => {
   const view = btn.dataset.view;
   document.querySelectorAll("#nav button").forEach(b =>
     b.setAttribute("aria-current", b === btn ? "page" : "false"));
-  ["find","search","bulk","jobs","compare","audit","quotes","customers","status","inbox","more","today"].forEach(v =>
+  ["find","search","bulk","jobs","compare","audit","quotes","customers","status","inbox","more","today","approve"].forEach(v =>
     $("view-" + v).classList.toggle("hidden", v !== view));
   if (view === "customers" && window.loadCustomers) window.loadCustomers();
   if (view === "status") loadStatus();
+  if (view === "approve") loadCloserApprovals();
   if (view === "find") initFindView();
   if (view === "jobs") loadJobs();
   if (view === "compare") initCompareView();
@@ -4125,11 +4127,12 @@ function navigateWorkspace(view) {
   $('researchTabs').classList.toggle('hidden',view!=='research');
   document.querySelectorAll('[data-workspace],[data-phone]').forEach(b=>b.setAttribute('aria-current',(b.dataset.workspace||b.dataset.phone)===view?'page':'false'));
   if(view==='today')loadToday();
+  if(view==='approve')loadCloserApprovals();
   if(view==='outreach')loadOutreach();
   if(view==='projects')loadPlanning();
   if(view==='more') {
     $('moreLinks').innerHTML='';
-    for(const [v,title] of [['outreach','Outreach'],['projects','Projects'],['inbox','Inbox & WhatsApp'],['jobs','Jobs'],['status','Status'],['settings','Settings']]) {
+    for(const [v,title] of [['approve','Approve'],['outreach','Outreach'],['projects','Projects'],['inbox','Inbox & WhatsApp'],['jobs','Jobs'],['status','Status'],['settings','Settings']]) {
       const b=document.createElement('button');b.className='btn';b.textContent=title;b.onclick=()=>navigateWorkspace(v);$('moreLinks').append(b);
     }
   }
@@ -4165,6 +4168,7 @@ async function loadToday(){
       $('outreachHealth').innerHTML=`<article class="panel ${h.ok?'':'due-overdue'}"><h2>Daily project outreach ${h.dry_run?' (dry run)':''}</h2><p>${h.reasons.map(esc).join('; ')||'Running on Railway'}</p><p>${counts.projects_found} projects | ${counts.decision_makers_found} decision makers | ${counts.credits_used} credits | ${counts.emails_sent} sent | ${counts.followups_due} follow-ups due | ${counts.replies} replies</p><p>${counts.identity_waiting} projects waiting for identity | ${counts.states.map(x=>`${esc(x.state)}: ${x.count}`).join(' | ')}</p><button class="btn" id="outreachReview">Review outreach and mailbox setup</button></article>`;
       $('outreachReview').onclick=()=>{document.querySelector('[data-workspace="outreach"]')?.click();};
     }).catch(()=>{$('outreachHealth').textContent='Outreach health unavailable. Refresh to retry.';});
+    loadCloserToday();
     const queue=await api('/customers/next-actions');
     dailyItems=queue.items;
     const button=(i,action,label)=>`<button class="btn ${['email','create'].includes(action)?'btn-primary':''}" data-daily="${i}" data-action="${action}">${label}</button>`;
@@ -4306,7 +4310,8 @@ function outCsv(text){const rows=[];let row=[],field='',quoted=false;for(let i=0
 $('outImport').onsubmit=e=>{e.preventDefault();outAction(async()=>{const f=$('outFile').files[0];if(!f)return;const text=(await f.text()).replace(/^\uFEFF/,''),rows=f.name.toLowerCase().endsWith('.csv')?outCsv(text):JSON.parse(text);const result=await api('/outreach/imports',outJSON('POST',{rows,source:$('outSource').value,source_url:$('outSourceUrl').value}));await loadOutreach();$('outNotice').textContent='Imported: '+JSON.stringify(result);});};
 $('outSuppress').onsubmit=e=>{e.preventDefault();outAction(async()=>{await api('/outreach/suppressions',outJSON('POST',{identifier:$('outSuppressId').value,reason:$('outSuppressReason').value}));await loadOutreach();});};
 $('outFreeSearch').onclick=()=>outAction(async()=>{if(!confirm('Search up to 10 unsearched corporate accounts using free Apollo people search? No emails are revealed and no credits are spent.'))return;const job=await api('/outreach/contacts/search/jobs',outJSON('POST',{limit:10}));await outWatchJob(job.id);});
-navigateWorkspace('today');
+window.addEventListener('DOMContentLoaded',()=>navigateWorkspace('today'));
 </script>
+<script src="closer.js"></script>
 </body>
 </html>

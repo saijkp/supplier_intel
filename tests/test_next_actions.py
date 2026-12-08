@@ -138,7 +138,7 @@ def test_frontend_actions_are_real_and_no_mailto_primary():
         assert value in daily
     assert 'Use email app' in daily
     assert 'daily-buttons' in daily
-    assert 'shell-v3' in Path('frontend/sw.js').read_text()
+    assert 'shell-v4' in Path('frontend/sw.js').read_text()
 
 
 def test_queue_inbound_quotes_chases_outreach_and_test_exclusions(svc):
@@ -194,6 +194,7 @@ let queue={items:[{key:'enquiry-9',enquiry:9,title:'Buyer<script>',email:'buyer@
 const document={querySelectorAll:()=>[],body:{append(){}},createElement:()=>{
 const fields={};dialog={className:'',innerHTML:'',showModal(){},close(){this.onclose?.()},remove(){},querySelector:q=>fields[q] ||= {value:'',focus(){}}};return dialog;}};
 const window={dispatchEvent(){}};const CustomEvent=class{};
+async function loadCloserToday(){} // Separate close-list widget is outside this harness.
 async function api(path,options){calls.push({path,options});if(path==='/customers/next-actions')return queue;
 if(path==='/customers/compose')return {id:4,status:'draft'};
 if(path.endsWith('/send-now')){queue={items:[]};return {status:'sent'};}throw Error(path);}
@@ -250,7 +251,7 @@ def test_snooze_migration_is_idempotent_and_preserves_enquiry(svc):
         conn.execute('DELETE FROM schema_migrations WHERE version=46')
     initialise_schema(svc.repo.db_path)
     initialise_schema(svc.repo.db_path)
-    assert get_schema_version(svc.repo.db_path) == 55
+    assert get_schema_version(svc.repo.db_path) == 57
     assert svc.get_enquiry(svc.e['id'])['title'] == svc.e['title']
 
 

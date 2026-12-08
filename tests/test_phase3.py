@@ -363,6 +363,7 @@ class TestSupplierScorer:
         monkeypatch.setattr(scorer_module, "BOM_CATEGORIES", TRAILER_BOM_CATEGORIES)
 
     def test_fully_qualified_supplier_scores_high(self):
+        from datetime import date, timedelta
         scorer = SupplierScorer()
         supplier = {
             "product_keywords": ["axle", "brake", "coupling", "led light"],  # 4 BOM categories
@@ -376,7 +377,7 @@ class TestSupplierScorer:
             "confirmed_shipments_uk": 15,
             "confirmed_shipments_eu": 3,
             "confirmed_shipments_us": 1,
-            "last_shipment_date": "2026-06-01",
+            "last_shipment_date": (date.today() - timedelta(days=10)).isoformat(),
             "alibaba_years": 6,
             "alibaba_trade_assurance": 1,
             "alibaba_rating": 4.8,

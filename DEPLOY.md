@@ -569,3 +569,139 @@ closed/won/lost enquiries are excluded, while holding enquiries remain visible.
 Due dates use UK calendar days; NEW uses a rolling 24-hour UTC window. This endpoint
 only reads data and does not send mail or install a schedule. Schema migration 55
 adds durable intake receipts and product interest, applied by normal app startup.
+
+## Deal Closer v2: cloud drafter and human WhatsApp reply desk
+
+Migration **56** extends customer enquiries with the stage ledger and adds
+supplier contacts, Chrome message intake, triage and a durable closer outbox.
+This migration is unshipped; the abandoned first-run transport schema must not
+be deployed. Existing manual screenshot intake remains available.
+
+WhatsApp runs solely through a human-paced Claude-in-Chrome desk on the owner's
+laptop. This repository contains no browser reader or WhatsApp sender.
+
+Railway configuration (keep email off during the dry run):
+
+- `EMAIL_SEND_ENABLED=false`
+- `CLOSER_DAILY_AUTOSEND_MAX=30`
+- `CLOSER_BALLPARK_AUTOSEND=false`
+- `CLOSER_DESK_WA_MAX_PER_HOUR=15`
+- `CLOSER_DESK_WA_MAX_PER_DAY=40`
+- `DEAL_CLOSER_DIGEST_TO` = owner's digest email
+- Existing `API_ACCESS_TOKEN`, Zoho mailbox and scheduler configuration apply.
+
+Local runner configuration only: `DRAFTER=codex`, `CLOSER_RATECARD_DIR`,
+`SUPPLIER_INTEL_API_URL`, `SUPPLIER_INTEL_API_TOKEN`. Keep rate cards and secrets
+outside this repository. Railway now defaults to `claude_api`; see Amendment 2
+below for its environment variables, budget controls and private card uploads.
+
+All endpoints below require the existing `Authorization: Bearer <API token>`.
+The desk POSTs this shape to `/deal-closer/whatsapp/ingest`:
+
+```json
+{"messages":[{"chat_key":"+447700900123","phone_e164":"+447700900123","chat_name":"Customer","direction":"in","ts":"2026-12-08T10:00:00Z","text":"Please call about my kitchen","attachment_names":["plan.pdf"]}]}
+```
+
+Use ISO timestamps with timezone. Keep the chat key and timestamp stable when
+re-reading a row. Hash(chat key, direction, normalized timestamp, text) deduplicates
+rows. Phone matches are exact after normalization; display names never match.
+Groups use `phone_e164:null` and a stable key such as `group:Supplier Group A`, mapped
+through `supplier_contacts.chat_id`. Seed supplier contacts only from the owner's
+verified CSV and actual supplier IDs; labels alone cannot identify a supplier.
+Unknown inbound contacts are recorded as customer enquiries and triage entries.
+Only attachment filenames are retained; no media is downloaded.
+
+Submit an empty `messages` list after a healthy scan with no new rows: each
+successful ingest updates the desk heartbeat. `/deal-closer/today` includes desk
+health and `/deal-closer/whatsapp/gaps` lists active deals without a row in 48h.
+Two working hours without a heartbeat raises the desk-down flag on Today/digest.
+
+The desk GETs `/deal-closer/desk/outbox`. Returned entries contain `id`,
+`phone_e164`, `chat_key`, `text`, `deal_ref`. Routine safe messages become
+`ready_for_desk`; approval messages reach it only after approval. Listing reserves
+items as `sending`, atomically consuming hourly/daily capacity. Only one desk
+should poll. Repeated GETs do not return reserved items. If a response is lost,
+reconcile the reserved row manually; never blindly send again.
+
+The server enforces Mon-Sat 08:00-20:00 UK, hourly/daily limits, global daily cap,
+opt-outs, chaser limits, recipient and privacy rules. An inbound WhatsApp row or
+an explicit form/Meta-lead source with matching phone is required. Never cold
+message. Historic inbound consent does not override an opt-out.
+
+After manually sending and verifying the last chat row, POST
+`/deal-closer/desk/outbox/{id}/result`:
+
+```json
+{"status":"sent","sent_at":"2026-12-08T11:00:00Z","evidence_text":"Verified final outgoing row in the intended chat"}
+```
+
+Use `failed` or `ambiguous` when appropriate. Neither is automatically retried.
+A `sent` result logs the message and evidence on the deal timeline. A crashed
+reserved item remains visible for review. Do not report sent without verification.
+No webhook URL or message templates exist or should be configured.
+
+Other routes: GET `/deal-closer/queue`, POST `/deal-closer/moves`,
+GET `/deals/{id}/timeline`, PATCH `/deals/{id}`, GET `/deal-closer/approvals`,
+POST `/deal-closer/approvals/{id}`, POST `/deal-closer/approvals/routine`, and
+POST `/deal-closer/approvals/bulk` with `{"command":"ok 1-5, 7 no"}`.
+Blocked privacy/recipient/payment rules cannot be approved away. Approval reasons
+such as prices and delivery wording require deliberate owner review.
+
+
+## Amendment 2: always-on cloud drafter
+
+The Railway worker drafts after intake and before its owner digest. The default
+is now `DRAFTER=claude_api`. Owner sets `ANTHROPIC_API_KEY` directly in Railway;
+never put it in the repo, logs or this document. Install requirements (includes
+the official `anthropic` SDK). Apply migration 57 on normal startup. No deployment
+or live API check was performed for this amendment.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| ANTHROPIC_API_KEY | unset | Owner-managed Railway secret |
+| DRAFTER | claude_api | Cloud drafter; `codex` disables cloud drafting for the optional laptop runner |
+| CLOSER_LLM_MODEL | claude-opus-5-5 | Claude model |
+| CLOSER_LLM_EFFORT | medium | output_config.effort |
+| CLOSER_LLM_DAILY_USD_MAX | 5 | Stop new drafting calls when today's estimated USD reaches this amount |
+| CLOSER_LLM_PRICE_IN | 4 | USD per million input tokens |
+| CLOSER_LLM_PRICE_OUT | 20 | USD per million output tokens |
+| CLOSER_LLM_MAX_DEALS_PER_TICK | 10 | Maximum changed or newly dwell-breached deals per tick |
+
+Accounting uses UK calendar days and records input/output/cache tokens, request
+IDs, outcomes and estimated cost per call in `closer_llm_usage`. Cache reads are
+conservatively charged at full input price, five-minute cache writes at 1.25x.
+The budget is checked before every request, including fallback. A completing
+request can take usage above the threshold; this is an estimated stop threshold,
+not a provider-enforced hard billing cap. The SDK retries transient failures twice.
+Do not run multiple scheduler processes; this uses the existing single worker.
+
+The stable system block (playbook, guardrails, company facts, cached rate-card
+summaries) uses ephemeral caching. Deal-specific context is a user message.
+Refusals try the server-side fallback once; persistent refusals or invalid JSON
+produce approval cards with no send action. 429/5xx/connection failures remain
+eligible next tick; other API errors surface a health alert in the close list and
+digest. Routine valid moves still pass the same deterministic send guards:
+email requires `EMAIL_SEND_ENABLED=true`, WhatsApp becomes `ready_for_desk`.
+WhatsApp still needs the laptop/human Chrome desk; cloud drafting and email do not.
+
+### Private rate cards on the persistent volume
+
+`POST /deal-closer/ratecards` accepts multipart field `file` (xlsx, text-based PDF
+or UTF-8 txt, maximum 10 MiB), authenticated with the existing API bearer token.
+`GET /deal-closer/ratecards` returns IDs, names, sizes and parsed-at times only.
+Files are stored in `closer-ratecards/` beside `SUPPLIER_INTEL_DB_PATH`; on Railway
+this DB path MUST be on the mounted persistent volume. Never commit internal
+workbooks. Cached compact summaries live in SQLite. Same-name uploads replace
+the active prompt summary (previous files remain on the private volume).
+XLSX parsing reads stored values, never executes formulas; scanned PDFs need a
+readable txt replacement. Workbook summaries are bounded at 2,000 rows per sheet,
+40 columns, 60,000 characters per card; PDF extraction uses the first 30 pages.
+The combined system-prompt rate-card summaries are capped at 100,000 characters.
+Uploads fail if the configured DB is inside the application checkout.
+Internal supplier costs remain private: only explicitly customer-safe guide
+ranges may support customer ballparks; uncertain pricing requires approval.
+
+For local fallback only: set `DRAFTER=codex` and run
+`scripts/closer_runner.py` (dry run) or its owner-authorized `--submit` mode with
+the existing API URL/token and private `CLOSER_RATECARD_DIR`. Do not run both cloud
+and laptop drafting for the same queue. Keep send switches disabled during review.

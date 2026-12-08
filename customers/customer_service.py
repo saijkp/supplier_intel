@@ -39,8 +39,8 @@ QUOTE_STATUSES = {'draft', 'sent', 'accepted', 'rejected', 'superseded'}
 # and comes back up for a check after NO_REPLY_RECHECK_DAYS. Any reply restores it.
 NO_REPLY_LIMIT = 3
 NO_REPLY_RECHECK_DAYS = 30
-INBOUND = {'email_in', 'whatsapp_in', 'call_in'}
-OUTBOUND = {'email_out', 'whatsapp_out', 'call_out', 'meeting'}
+INBOUND = {'email_in', 'whatsapp_in', 'call_in', 'indeed_in'}
+OUTBOUND = {'email_out', 'whatsapp_out', 'call_out', 'indeed_out', 'meeting'}
 CHASES = {'email_out', 'whatsapp_out', 'call_out'}  # contact attempts that count towards NO_REPLY_LIMIT
 NEWSLETTER_SENDER_RE = re.compile(r'^(no-?reply|do-?not-?reply|notifications?|newsletter|marketing|mailer|'
                                   r'news|updates?|alerts?|billing|invoices?|support|hello@mail)\b', re.I)
@@ -384,7 +384,11 @@ class CustomerService:
             if not isinstance(q, dict) or set(q) - set(QUALIFICATION_KEYS) or any(not isinstance(v, str) for v in q.values()):
                 raise ValueError('qualification must contain only checklist keys with text values')
             values['qualification'] = {**enquiry.get('qualification', {}), **{k: v.strip() for k, v in q.items()}}
+        if 'estimated_value' in values: values['est_value_gbp'] = values['estimated_value']
         entering = stage != enquiry.get('status') or reopening
+        if entering:
+            values['stage'] = {'new':'new','qualifying':'new','quoting':'qualified','quote sent':'proposal','negotiating':'decision','nurture':'nurture',NOT_RESPONDING:'nurture'}.get(stage, enquiry.get('stage','new'))
+            values['stage_entered_at'] = now()
         if entering and stage == NOT_RESPONDING:
             values['resume_status'] = enquiry.get('status') or 'qualifying'
         # Any route into quoting (from new, qualifying, a holding stage, a reopen or a create)
@@ -435,7 +439,7 @@ class CustomerService:
                 raise ValueError('other requires close_note')
             won_value = None
         self.repo.update('customer_enquiries', enquiry_id, status=outcome, close_reason=close_reason,
-                         close_note=close_note, won_value=won_value, closed_at=now(), next_action_due=None)
+                         close_note=close_note, won_value=won_value, closed_at=now(), next_action_due=None, stage='won' if outcome=='won' else 'lost', stage_entered_at=now())
         self.log(enquiry_id, 'status_change', f"Closed: {outcome} ({close_reason or close_note})")
         return self.get_enquiry(enquiry_id)
 
@@ -571,7 +575,21 @@ class CustomerService:
         when = occurred_at or now()
         activity_id = self.repo.insert('customer_activities', enquiry_id=enquiry_id, kind=kind, summary=summary,
                                        occurred_at=when, external_id=external_id)
+        if kind in INBOUND | OUTBOUND and '_' in kind:
+            channel, direction = kind.rsplit('_', 1)
+            if channel in {'email', 'whatsapp', 'call', 'indeed'}:
+                current = self.repo.get('customer_enquiries', enquiry_id)
+                field = f'last_{direction}_at_{channel}'
+                from customers.closer_guardrails import dt
+                if not current.get(field) or dt(when) >= dt(current[field]):
+                    self.repo.update('customer_enquiries', enquiry_id, **{field: when})
+                current = self.repo.get('customer_enquiries', enquiry_id)
+                ins = [dt(current[k]) for k in current if k.startswith('last_in_at_') and current[k]]
+                outs = [dt(current[k]) for k in current if k.startswith('last_out_at_') and current[k]]
+                self.repo.update('customer_enquiries', enquiry_id, they_wrote_last=int(bool(ins and (not outs or max(ins)>max(outs)))))
         if kind in INBOUND:
+            if self.repo.get('customer_enquiries',enquiry_id).get('stage')=='won':
+                self.repo.update('customer_enquiries',enquiry_id,closer_reviewed_at=None)
             self.repo.update('customer_enquiries', enquiry_id, last_customer_contact_at=when, next_action_snoozed_until=None,
                              **({'waiting_on':'us', 'next_action_due':now()[:10]} if enquiry['status'] not in CLOSED_STATUSES else {}))
             self._cancel_pending(enquiry_id, 'Customer replied')

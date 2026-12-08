@@ -10,7 +10,7 @@ def test_outreach_readonly_render_escapes_and_preserves_gates(tmp_path):
     if not node:
         pytest.skip('Node required for frontend checks')
     html=Path('frontend/index.html').read_text(encoding='utf-8')
-    source=html[html.index('let outreachData='):html.rindex("navigateWorkspace('today');")]
+    source=html[html.index('let outreachData='):html.rindex("window.addEventListener('DOMContentLoaded'")]
     script=r'''
 const assert=require('node:assert/strict');
 const elements={};const $=id=>elements[id]||=( {innerHTML:'',textContent:'',value:'',append(){},scrollIntoView(){},addEventListener(){}} );

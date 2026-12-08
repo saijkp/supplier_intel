@@ -1749,3 +1749,6 @@ def rfq_followups(campaign_id: int, request: RFQFollowupsRequest):
 @app.get('/rfq/campaigns/{campaign_id}/compare', dependencies=[Depends(require_api_token)])
 def rfq_compare(campaign_id: int):
     return _rfq_call('compare',campaign_id)
+
+from api.closer_v2 import router as closer_v2_router
+app.include_router(closer_v2_router)
