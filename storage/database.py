@@ -27,7 +27,7 @@ from config.settings import DB_PATH
 logger = logging.getLogger(__name__)
 
 # Bump this and add a migration function below whenever the schema changes.
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 
 
 # ═══════════════════════════════════════════════════════════
@@ -999,7 +999,19 @@ CHAT_SCHEMA_SQL = "\nCREATE TABLE IF NOT EXISTS chat_sessions (\n id TEXT PRIMAR
 
 from storage.closer_schema import COLUMNS as CLOSER_COLUMNS, statements as closer_statements
 
+INSTANT_SQL = """
+CREATE TABLE IF NOT EXISTS closer_alerts (
+ id INTEGER PRIMARY KEY, event_key TEXT NOT NULL UNIQUE, deal_id INTEGER,
+ event TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL,
+ attempted_at TEXT, sent_at TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS closer_fast_inbound (
+ activity_id INTEGER PRIMARY KEY, processed_at TEXT NOT NULL);
+"""
+SCHEMA_SQL += INSTANT_SQL
+
 MIGRATIONS: dict[int, dict] = {
+    58: {"description": "Instant closer alerts and inbound processing markers",
+         "statements": [s for s in INSTANT_SQL.split(';') if s.strip()]},
     57: {"description": "Cloud drafter usage, history and private rate cards",
          "statements": [s for s in CLOSER_CLOUD_SQL.split(";") if s.strip()]},
     56: {"description": "Deal closer v2 ledger, WhatsApp intake and durable outbox",

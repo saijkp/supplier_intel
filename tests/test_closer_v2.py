@@ -11,7 +11,8 @@ from customers.closer_guardrails import GuardrailChecker
 from customers.closer_drafter import Move, CodexDrafter
 
 @pytest.fixture
-def service(tmp_path):
+def service(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLOSER_DESK_SEND_ENABLED", "true")
     path=tmp_path/'closer.sqlite'
     initialise_schema(path)
     now=datetime(2026,12,8,12,tzinfo=timezone.utc)
@@ -65,7 +66,7 @@ def test_cold_and_quiet_block(service):
     assert service.desk_outbox()==[]
 
 def test_form_consent_and_pacing(service,monkeypatch):
-    e=deal(service,source='website form');service.submit(move(e))
+    e=deal(service,source='website form');service.ingest({'messages':[message()]});service.submit(move(e))
     monkeypatch.setenv('CLOSER_DESK_WA_MAX_PER_HOUR','0');assert service.desk_outbox()==[]
     monkeypatch.setenv('CLOSER_DESK_WA_MAX_PER_HOUR','15')
     monkeypatch.setenv('CLOSER_DESK_WA_MAX_PER_DAY','0');assert service.desk_outbox()==[]
@@ -76,10 +77,10 @@ def test_form_consent_and_pacing(service,monkeypatch):
     assert service.desk_outbox()==[]
 
 def test_approval_and_health(service):
-    e=deal(service,source='Meta lead');row=service.submit(move(e,'Delivered by 20 December'))
+    e=deal(service,source='Meta lead');service.ingest({'messages':[message()]});row=service.submit(move(e,'Delivered by 20 December'))
     assert row['category']=='approval' and service.desk_outbox()==[]
     service.approve(row['id']);assert service.desk_outbox()
-    assert service.desk_health()['desk_down']
+    assert not service.desk_health()['desk_down']
     service.ingest({'messages':[message()]});assert not service.desk_health()['desk_down']
     service.clock=lambda:datetime(2026,12,11,12,tzinfo=timezone.utc)
     assert service.gaps()
@@ -138,7 +139,7 @@ def test_authenticated_ingest_api(service,monkeypatch):
 
 
 def test_failed_result_never_reissued(service):
-    e=deal(service,source='website form');service.submit(move(e))
+    e=deal(service,source='website form');service.ingest({'messages':[message()]});service.submit(move(e))
     ident=service.desk_outbox()[0]['id']
     service.desk_result(ident,'failed',service.clock().isoformat(),'No chat row sent')
     assert service.desk_outbox()==[]

@@ -1,0 +1,3 @@
+const keys=['base','token','watching','sending'];
+chrome.storage.local.get(keys).then(cfg=>{for(const k of keys){const el=document.getElementById(k);if(el.type==='checkbox')el.checked=cfg[k]===true;else el.value=cfg[k]||'';}});
+document.getElementById('save').onclick=async()=>{try{const cfg={};for(const k of keys){const el=document.getElementById(k);cfg[k]=el.type==='checkbox'?el.checked:el.value.trim();}const url=new URL(cfg.base);if(url.protocol!=='https:'&&url.hostname!=='localhost')throw Error();const ok=await chrome.permissions.request({origins:[url.origin+'/*']});if(!ok)throw Error();await chrome.storage.local.set(cfg);document.getElementById('status').textContent='Saved';}catch(_){document.getElementById('status').textContent='Check URL and grant API access';}};

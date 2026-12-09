@@ -83,3 +83,29 @@ class DeskResult(BaseModel):
 @router.post('/deal-closer/desk/outbox/{ident}/result')
 def desk_result(ident:int,body:DeskResult,service=Depends(get_service)):
     return _call(service.desk_result,ident,**body.model_dump())
+
+
+def instant(service):
+    from customers.closer_instant import FastCloserService
+    return FastCloserService(service.customers,service.clock,closer=service)
+
+@router.post('/deal-closer/kick',status_code=202)
+def kick(service=Depends(get_service)):
+    from customers.closer_instant import coordinator
+    return {'status':coordinator.kick(instant(service).run)}
+
+@router.get('/deal-closer/alerts')
+def alerts(since: str | None=None,service=Depends(get_service)):
+    from customers.closer_alerts import CloserAlerts
+    return CloserAlerts(service.repo,service.clock).list(since)
+
+class Heartbeat(BaseModel):
+    status: Literal['watching','stopped','error','logged_out']
+    error: str = Field(default='',max_length=200)
+
+@router.post('/deal-closer/desk/heartbeat')
+def heartbeat(body:Heartbeat,service=Depends(get_service)):
+    return instant(service).heartbeat(body.status,body.error)
+@router.get('/deal-closer/desk/chats')
+def desk_chats(service=Depends(get_service)):
+    return service.rows("SELECT DISTINCT chat_id AS chat_key,chat_name,phone_e164 FROM whatsapp_messages WHERE deal_id IS NOT NULL AND phone_e164 IS NOT NULL AND direction='in'")

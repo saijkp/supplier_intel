@@ -705,3 +705,19 @@ For local fallback only: set `DRAFTER=codex` and run
 `scripts/closer_runner.py` (dry run) or its owner-authorized `--submit` mode with
 the existing API URL/token and private `CLOSER_RATECARD_DIR`. Do not run both cloud
 and laptop drafting for the same queue. Keep send switches disabled during review.
+
+## Instant closer (migration 58)
+
+- `CLOSER_FAST_POLL_SECONDS=120`: one-day inbox scan, limit 30; `0` disables scheduled fast scans. Authenticated kicks remain available.
+- `CLOSER_ALERT_EMAIL`: explicit owner destination; unset stores alerts only.
+- `CLOSER_APP_URL`: PWA base URL used with `#approve`.
+- `ALERTS_ENABLED=false`: must explicitly enable owner alert email delivery.
+- `CLOSER_ALERT_MAX_PER_HOUR=20`: coalesced alert email cap.
+- `CLOSER_DESK_SEND_ENABLED=false`: additional server switch for WhatsApp desk reservations. Extension sending also defaults off.
+- Keep `EMAIL_SEND_ENABLED=false` until owner authorizes operation. Existing LLM daily budget and per-tick limits still apply.
+
+Zapier new Zoho email step: POST `/deal-closer/kick`, bearer token in Authorization header, empty JSON body. Responds 202; one process serializes full/fast runs, with one pending rerun and 20-second kick debounce. Single-instance deployment only.
+
+Owner alerts: GET `/deal-closer/alerts?since=<ISO timestamp>`; stored regardless of delivery switch. Events wait 60 seconds to coalesce. Delivery attempts are final even on ambiguous provider errors. Alerts ignore quiet hours. Desk heartbeat: POST `/deal-closer/desk/heartbeat` with status and optional error; fast scans detect stale heartbeats after ten minutes. Alert and heartbeat checks depend on the running process; no external notification service is added.
+
+Load `tools/wa-desk-extension` unpacked in the owner's Chrome; see its README. No WhatsApp Cloud API or BSP is used.

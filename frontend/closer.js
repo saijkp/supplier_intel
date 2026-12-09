@@ -35,3 +35,20 @@ async function loadCloserToday() {
 }
 $('closerRefresh').onclick=loadCloserApprovals;
 $('closerRoutine').onclick=async()=>{try{await closerPost('/deal-closer/approvals/routine',{});await loadCloserApprovals();}catch(e){$('closerNotice').textContent='Could not approve routine cards.';}};
+let closerAlertSeen = new Set();
+let closerAlertsLoaded = false;
+async function pollCloserAlerts() {
+  try {
+    const rows = await api('/deal-closer/alerts');
+    const root = $('closerAlerts'); if (!root) return;
+    root.replaceChildren();
+    for (const row of rows.slice(-20).reverse()) {
+      const p=document.createElement('p');p.textContent=row.content;root.append(p);
+      if (closerAlertsLoaded && !closerAlertSeen.has(row.id) && 'Notification' in window && Notification.permission==='granted') new Notification('IK closer', {body:row.content});
+      closerAlertSeen.add(row.id);
+    }
+    closerAlertsLoaded=true;
+  } catch (_) { /* Preserve existing alerts during network loss. */ }
+}
+setInterval(pollCloserAlerts, 60000);
+pollCloserAlerts();
