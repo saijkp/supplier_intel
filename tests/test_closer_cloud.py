@@ -206,7 +206,7 @@ def test_ratecard_upload_auth_parse_cache(service):
     service.drafter=ClaudeApiDrafter(client=sdk)
     service.draft_tick()
     assert 'Customer-safe kitchen guide' in sdk.calls[0]['system'][0]['text']
-    assert get_schema_version(service.repo.db_path)==57
+    assert get_schema_version(service.repo.db_path)==58
     initialise_schema(service.repo.db_path)
 
 
@@ -214,11 +214,11 @@ def test_migration_from_56_preserves_enquiries(service):
     with connection_scope(service.repo.db_path) as c:
         for table in ('closer_llm_usage','closer_draft_history','closer_ratecards'):
             c.execute('DROP TABLE '+table)
-        c.execute('DELETE FROM schema_migrations WHERE version=57')
+        c.execute('DELETE FROM schema_migrations WHERE version>=57')
     assert get_schema_version(service.repo.db_path)==56
     initialise_schema(service.repo.db_path)
     initialise_schema(service.repo.db_path)
-    assert get_schema_version(service.repo.db_path)==57
+    assert get_schema_version(service.repo.db_path)==58
     assert service.repo.get('customer_enquiries',1)['title']=='Kitchen'
     assert service.rows('SELECT * FROM closer_llm_usage')==[]
 

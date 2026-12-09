@@ -191,6 +191,12 @@ class DealCloserService:
             return {'status':'review required','slot':slot}
 
     def tick(self):
+        from customers.closer_instant import coordinator, FastCloserService
+        result=[]
+        coordinator.execute(lambda:result.append(self._tick()), FastCloserService(self.customers,self.clock).run)
+        return result[0] if result else self.health()
+
+    def _tick(self):
         errors=[]
         try:
             result=self.customers.poll_inbox(since_days=14,limit=200)
@@ -225,6 +231,12 @@ class DealCloserService:
                     if outcome['status']=='review required': errors.append('Digest requires review')
         except Exception as exc:
             errors.append(type(exc).__name__)
+        from customers.closer_alerts import CloserAlerts
+        alerts=CloserAlerts(self.repo,self.clock)
+        alerts.collect()
+        from customers.closer_instant import FastCloserService
+        FastCloserService(self.customers,self.clock,alerts=alerts).check_offline()
+        alerts.flush()
         self.state('last_tick_at',self.clock().isoformat())
         self.state('errors',errors)
         return self.health()
@@ -238,9 +250,23 @@ class DealCloserService:
 async def run(get_db_path):
     if os.getenv('DEAL_CLOSER_ENABLED','true').lower()!='true':
         return
+    from customers.closer_instant import coordinator, FastCloserService
+    import time
+    full_due=time.monotonic()+max(1,int(os.getenv('DEAL_CLOSER_INTERVAL_MINUTES') or '15'))*60
+    fast_due=time.monotonic()
     while True:
-        await asyncio.sleep(max(1,int(os.getenv('DEAL_CLOSER_INTERVAL_MINUTES') or '15'))*60)
+        await asyncio.sleep(1)
+        now=time.monotonic()
+        seconds=max(0,int(os.getenv('CLOSER_FAST_POLL_SECONDS') or '120'))
         try:
-            await asyncio.to_thread(DealCloserService(CustomerService(CustomerRepository(get_db_path()))).tick)
+            if now>=full_due:
+                full_due=now+max(1,int(os.getenv('DEAL_CLOSER_INTERVAL_MINUTES') or '15'))*60
+                service=DealCloserService(CustomerService(CustomerRepository(get_db_path())))
+                await asyncio.to_thread(service.tick)
+            elif seconds and now>=fast_due:
+                fast_due=now+seconds
+                service=DealCloserService(CustomerService(CustomerRepository(get_db_path())))
+                fast=FastCloserService(service.customers,service.clock)
+                await asyncio.to_thread(coordinator.execute,fast.run)
         except Exception as exc:
-            logger.warning('deal closer tick failed: %s',type(exc).__name__)
+            logger.warning('deal closer run failed: %s',type(exc).__name__)

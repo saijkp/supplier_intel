@@ -600,6 +600,11 @@ class CustomerService:
         elif kind in OUTBOUND:
             self.repo.update('customer_enquiries', enquiry_id, last_our_contact_at=when)
             self._check_not_responding(enquiry_id, when)
+        if kind in INBOUND:
+            from customers.closer_alerts import CloserAlerts, _fresh
+            # Backfilled/old messages (e.g. a first mailbox import) never alert.
+            if _fresh(when, datetime.now(timezone.utc) - timedelta(hours=2)):
+                CloserAlerts(self.repo).record('in:'+str(activity_id),enquiry_id,'customer_replied',kind.rsplit('_',1)[0],summary)
         return self.repo.get('customer_activities', activity_id)
 
     def unanswered_contacts(self, enquiry_id, activities=None):

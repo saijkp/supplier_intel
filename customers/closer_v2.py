@@ -160,6 +160,10 @@ class CloserV2Service:
             cursor=c.execute('INSERT INTO closer_outbox(move_key,deal_id,channel,payload,category,guardrail_result,state,created_at,chaser,context_key) VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (key,move['deal_id'],move['channel'],json.dumps(move),category,json.dumps(policy),'queued',self.clock().isoformat(),int(is_chaser(move)),context_key))
             c.execute("UPDATE customer_enquiries SET closer_reviewed_at=? WHERE id=? AND stage='won'",(self.clock().isoformat(),move['deal_id']))
+            if category=='approval':
+                from customers.closer_alerts import CloserAlerts
+                CloserAlerts(CustomerRepository(self.repo.db_path,connection=c),self.clock).record(
+                    'needs_approval:'+str(cursor.lastrowid),move['deal_id'],'needs_approval',move['channel'],move['text'],policy['approval']+policy['blocked'])
             return {'id':cursor.lastrowid,'state':'queued','category':category,'guardrails':policy}
 
     def context_key(self,deal_id):
@@ -257,27 +261,31 @@ class CloserV2Service:
         return {'last_ingest_at':last,'desk_down':not quiet(now) and working_hours(start,now)>=2}
 
     def _warm(self,move):
-        target=move['to']; number=phone(target)
-        if self.rows("SELECT id FROM whatsapp_messages WHERE direction='in' AND (phone_e164=? OR chat_id=?) LIMIT 1",(number,target)): return True
-        customer=self.customers.get_enquiry(move['deal_id'])['customer']
-        return bool(number and number in {phone(customer.get('phone')),phone(customer.get('whatsapp'))} and
-            re.search(r'form|meta lead|facebook lead',customer.get('source') or '',re.I))
+        return any(x['channel']=='whatsapp' and x['direction']=='in' and
+                   self.clock()-timedelta(days=30)<=dt(x['ts'])<=self.clock()
+                   for x in self.timeline(move['deal_id']))
 
     def desk_outbox(self):
+        if not enabled('CLOSER_DESK_SEND_ENABLED'): return []
+        for row in self.rows("SELECT * FROM closer_outbox WHERE state='ready_for_desk'"):
+            if row['context_key']!=self.context_key(row['deal_id']):
+                with connection_scope(self.repo.db_path) as c:
+                    c.execute("UPDATE closer_outbox SET state='rejected',error='Context changed' WHERE id=? AND state='ready_for_desk'",(row['id'],))
         self.send_tick()
         now=self.clock(); result=[]
+        if quiet(now): return []
         # Listing reserves capacity permanently until a human reports a result.
         # A lost response must be reconciled, never reissued to another desk.
         eligible=[]
         for row in self.rows("SELECT * FROM closer_outbox WHERE channel='chrome' AND state='ready_for_desk' ORDER BY id"):
             move=json.loads(row['payload']); policy=self._policy(move)
-            if not policy['blocked'] and not policy['defer'] and (not policy['approval'] or row['approved_at']) and self._warm(move): eligible.append(row)
+            if not policy['blocked'] and not policy['defer'] and (not policy['approval'] or row['approved_at']) and (row['approved_at'] or row['category']=='routine' and policy['pass']) and self._warm(move) and row['context_key']==self.context_key(row['deal_id']): eligible.append(row)
         with connection_scope(self.repo.db_path) as c:
             c.execute('BEGIN IMMEDIATE')
             attempts=[dt(r[0]) for r in c.execute("SELECT attempted_at FROM closer_outbox WHERE channel='chrome' AND attempted_at IS NOT NULL")]
             hourly=sum(t>now-timedelta(hours=1) for t in attempts)
             daily=sum(t.astimezone(UK).date()==now.astimezone(UK).date() for t in attempts)
-            available=min(int(os.getenv('CLOSER_DESK_WA_MAX_PER_HOUR') or '15')-hourly,
+            available=min(1, 15-hourly, 40-daily, int(os.getenv('CLOSER_DESK_WA_MAX_PER_HOUR') or '15')-hourly,
                           int(os.getenv('CLOSER_DESK_WA_MAX_PER_DAY') or '40')-daily,
                           int(os.getenv('CLOSER_DAILY_AUTOSEND_MAX') or '30')-daily)
             for row in eligible:
@@ -285,6 +293,7 @@ class CloserV2Service:
                 move=json.loads(row['payload'])
                 if not c.execute("UPDATE closer_outbox SET state='sending',attempted_at=? WHERE id=? AND state='ready_for_desk'",(now.isoformat(),row['id'])).rowcount: continue
                 result.append({'id':row['id'],'phone_e164':phone(move['to']),'chat_key':move['to'],
+                    'last_inbound_at':max(x['ts'] for x in self.timeline(row['deal_id']) if x['channel']=='whatsapp' and x['direction']=='in'),
                     'text':move['text'],'deal_ref':self.customers.get_enquiry(row['deal_id'])['reference']})
         return result
 
@@ -343,10 +352,11 @@ class CloserV2Service:
             c.execute('INSERT INTO closer_llm_usage(deal_id,created_at,model,request_id,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,estimated_usd,outcome) VALUES (?,?,?,?,?,?,?,?,?,?)',
                       (deal_id,self.clock().isoformat(),model,request_id,inp,out,read,create,cost,outcome))
 
-    def draft_selection(self):
+    def draft_selection(self, deal_ids=None):
         selected=[]
         for pack in self.queue(draft_candidates=True):
             e=pack['ledger']; now=self.clock()
+            if deal_ids is not None and e['id'] not in deal_ids: continue
             entered=e.get('stage_entered_at') or e['created_at']
             elapsed=working_hours(entered,now) if e['stage'] in {'new','proposal','decision'} else (now-dt(entered)).total_seconds()/3600
             breached=int(elapsed>=pack['playbook']['dwell_hours'])
@@ -360,7 +370,7 @@ class CloserV2Service:
                 selected.append((pack,fingerprint,breached))
         return selected[:max(0,int(os.getenv('CLOSER_LLM_MAX_DEALS_PER_TICK') or '10'))]
 
-    def draft_tick(self):
+    def draft_tick(self, deal_ids=None):
         from customers.closer_drafter import drafter, ClaudeApiDrafter, DrafterRefused, BudgetReached
         from customers.closer_ratecards import Ratecards
         # Codex is laptop-only; Railway never attempts a local executable.
@@ -379,7 +389,7 @@ class CloserV2Service:
                 engine.usage=self.record_usage
                 engine.budget_check=lambda:self.llm_health()['budget_reached']
                 engine.ratecards=Ratecards(self.repo.db_path).summaries
-            for pack,fingerprint,breached in self.draft_selection():
+            for pack,fingerprint,breached in self.draft_selection(deal_ids):
                 if self.llm_health()['budget_reached']:
                     break
                 ident=pack['ledger']['id']
