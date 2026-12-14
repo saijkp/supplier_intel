@@ -68,6 +68,11 @@
   status = 200
 
 [[redirects]]
+  from = "/blog8.html"
+  to = "/blog8.html"
+  status = 200
+
+[[redirects]]
   from = "/sitemap.xml"
   to = "/sitemap.xml"
   status = 200
